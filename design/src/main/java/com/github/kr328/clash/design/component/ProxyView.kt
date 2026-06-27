@@ -8,8 +8,6 @@ import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
 import android.graphics.Shader
-import android.os.Handler
-import android.os.Looper
 import android.view.MotionEvent
 import android.view.View
 import com.github.kr328.clash.common.compat.getDrawableCompat
@@ -26,10 +24,9 @@ class ProxyView(
     var state: ProxyViewState? = null
         set(value) {
             field = value
-            delayTestPending = false
-            delayOverrideText = null
-            lastObservedDelay = value?.proxy?.delay ?: Int.MIN_VALUE
-            delayHandler.removeCallbacks(delayTimeoutRunnable)
+            delayPressed = false
+            delayAnimProgress = 0f
+            delayScale = 1f
         }
     var onDelayClick: (() -> Unit)? = null
 
@@ -41,18 +38,11 @@ class ProxyView(
 
     private var delayScale = 1f
     private var delayAnimProgress = 0f
-    private var delayTestPending = false
-    private var delayOverrideText: String? = null
-    private var lastObservedDelay: Int = Int.MIN_VALUE
 
-    private val delayHandler = Handler(Looper.getMainLooper())
-    private val delayTimeoutRunnable = Runnable {
-        if (delayTestPending) {
-            delayTestPending = false
-            delayOverrideText = "--"
-            postInvalidate()
-        }
-    }
+    private var cachedFadeShader: LinearGradient? = null
+    private var cachedFadeStart = Float.NaN
+    private var cachedFadeEnd = Float.NaN
+    private var cachedFadeColor = 0
 
     constructor(context: Context) : this(context, ProxyViewConfig(context, 2))
 
@@ -92,13 +82,12 @@ class ProxyView(
                 MotionEvent.ACTION_UP -> {
                     if (delayPressed) {
                         delayPressed = false
-                        invalidate()
 
                         if (inside) {
-                            startDelayTest()
                             onDelayClick?.invoke()
                         }
 
+                        invalidate()
                         return true
                     }
                 }
@@ -163,28 +152,12 @@ class ProxyView(
         if (state.update(false))
             postInvalidate()
 
-        val currentDelay = state.proxy.delay
-        if (currentDelay != lastObservedDelay) {
-            lastObservedDelay = currentDelay
-
-            if (currentDelay in 1..Short.MAX_VALUE) {
-                if (delayTestPending || delayOverrideText != null) {
-                    delayTestPending = false
-                    delayOverrideText = null
-                    delayHandler.removeCallbacks(delayTimeoutRunnable)
-                    postInvalidate()
-                }
-            }
-        }
-
         if (delayPressed && delayAnimProgress < 1f) {
-            delayAnimProgress += 0.15f
-            postInvalidate()
-        }
-
-        if (!delayPressed && delayAnimProgress > 0f) {
-            delayAnimProgress -= 0.15f
-            postInvalidate()
+            delayAnimProgress = (delayAnimProgress + 0.15f).coerceAtMost(1f)
+            postInvalidateOnAnimation()
+        } else if (!delayPressed && delayAnimProgress > 0f) {
+            delayAnimProgress = (delayAnimProgress - 0.15f).coerceAtLeast(0f)
+            postInvalidateOnAnimation()
         }
 
         delayScale = 1f - delayAnimProgress * 0.1f
@@ -255,7 +228,7 @@ class ProxyView(
         val fixedDelayTextWidth = state.rect.width().toFloat()
         val delayAreaWidth = fixedDelayTextWidth + delayPadding * 2
 
-        val delayText = delayOverrideText ?: state.delayText
+        val delayText = state.delayText
 
         val delayCount = paint.breakText(
             delayText,
@@ -309,13 +282,12 @@ class ProxyView(
 
         delayRect.set(delayAreaLeft, delayAreaTop, delayAreaRight, delayAreaBottom)
 
-        val extra = dp(24f)
-
+        val touchLeftExtra = dp(8f)
         delayTouchRect.set(
-            delayRect.left - extra,
-            delayRect.top - extra,
-            delayRect.right + extra,
-            delayRect.bottom + extra
+            (delayRect.left - touchLeftExtra).coerceAtLeast(width * 0.55f),
+            state.config.layoutPadding,
+            width - state.config.layoutPadding,
+            height - state.config.layoutPadding
         )
 
         val alpha = (0x24 + delayAnimProgress * 60).toInt()
@@ -359,25 +331,35 @@ class ProxyView(
         val fadeEnd = delayRect.left.coerceAtLeast(fadeStart + 1f)
 
         val baseColor = state.controls
-        val fadeShader = LinearGradient(
-            fadeStart,
-            0f,
-            fadeEnd,
-            0f,
-            intArrayOf(
-                baseColor,
-                Color.argb(
-                    0,
-                    Color.red(baseColor),
-                    Color.green(baseColor),
-                    Color.blue(baseColor)
-                )
-            ),
-            floatArrayOf(0f, 1f),
-            Shader.TileMode.CLAMP
-        )
+        if (
+            cachedFadeShader == null ||
+            cachedFadeStart != fadeStart ||
+            cachedFadeEnd != fadeEnd ||
+            cachedFadeColor != baseColor
+        ) {
+            cachedFadeStart = fadeStart
+            cachedFadeEnd = fadeEnd
+            cachedFadeColor = baseColor
+            cachedFadeShader = LinearGradient(
+                fadeStart,
+                0f,
+                fadeEnd,
+                0f,
+                intArrayOf(
+                    baseColor,
+                    Color.argb(
+                        0,
+                        Color.red(baseColor),
+                        Color.green(baseColor),
+                        Color.blue(baseColor)
+                    )
+                ),
+                floatArrayOf(0f, 1f),
+                Shader.TileMode.CLAMP
+            )
+        }
 
-        paint.shader = fadeShader
+        paint.shader = cachedFadeShader
 
         canvas.drawText(
             state.title,
@@ -400,13 +382,5 @@ class ProxyView(
         )
 
         paint.shader = null
-    }
-
-    private fun startDelayTest() {
-        delayTestPending = true
-        delayOverrideText = "···"
-        delayHandler.removeCallbacks(delayTimeoutRunnable)
-        delayHandler.postDelayed(delayTimeoutRunnable, 5000L)
-        invalidate()
     }
 }

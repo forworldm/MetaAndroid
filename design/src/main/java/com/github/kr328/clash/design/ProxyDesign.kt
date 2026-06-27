@@ -72,10 +72,18 @@ class ProxyDesign(
         links: Map<String, ProxyState>
     ) {
         adapter.updateAdapter(position, proxies, selectable, parent, links)
+    }
 
+    fun finishUrlTesting(position: Int) {
         adapter.states[position].urlTesting = false
 
-        updateUrlTestButtonStatus()
+        if (position == binding.pagesView.currentItem) {
+            updateUrlTestButtonStatus()
+        }
+    }
+
+    fun finishProxyTesting(position: Int, name: String) {
+        adapter.states[position].testingProxies.remove(name)
     }
 
     suspend fun requestRedrawVisible() {
@@ -123,7 +131,7 @@ class ProxyDesign(
                                 requests.trySend(Request.Select(index, name))
                             },
                             { name ->
-                                requests.trySend(Request.HealthCheck(index, name))
+                                requestProxyTesting(index, name)
                             }
                         )
                     }
@@ -141,6 +149,8 @@ class ProxyDesign(
 
                     override fun onPageSelected(position: Int) {
                         uiStore.proxyLastGroup = groupNames[position]
+
+                        updateUrlTestButtonStatus()
                     }
                 })
             }
@@ -159,11 +169,24 @@ class ProxyDesign(
     }
 
     fun requestUrlTesting() {
+        if (urlTesting) return
+
         urlTesting = true
 
         requests.trySend(Request.UrlTest(binding.pagesView.currentItem))
 
         updateUrlTestButtonStatus()
+    }
+
+    private fun requestProxyTesting(index: Int, name: String) {
+        if (adapter.states[index].testingProxies.add(name)) {
+            adapter.requestRedrawVisible()
+
+            if (!requests.trySend(Request.HealthCheck(index, name)).isSuccess) {
+                adapter.states[index].testingProxies.remove(name)
+                adapter.requestRedrawVisible()
+            }
+        }
     }
 
     private fun updateUrlTestButtonStatus() {

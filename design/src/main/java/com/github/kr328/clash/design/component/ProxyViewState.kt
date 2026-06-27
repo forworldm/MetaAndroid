@@ -5,6 +5,7 @@ import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.Rect
 import com.github.kr328.clash.core.model.Proxy
+import com.github.kr328.clash.design.model.ProxyPageState
 import com.github.kr328.clash.design.model.ProxyState
 import kotlin.math.absoluteValue
 import kotlin.math.max
@@ -13,7 +14,8 @@ class ProxyViewState(
     val config: ProxyViewConfig,
     val proxy: Proxy,
     private val parent: ProxyState,
-    private val link: ProxyState?
+    private val link: ProxyState?,
+    private val pageState: ProxyPageState? = null,
 ) {
     val paint = Paint()
     val rect = Rect()
@@ -26,6 +28,7 @@ class ProxyViewState(
     var controls: Int = config.unselectedControl
 
     private var delay: Int = Int.MIN_VALUE
+    private var testing: Boolean = false
     private var selected: Boolean = false
     private var parentNow: String = ""
     private var linkNow: String? = null
@@ -56,9 +59,15 @@ class ProxyViewState(
             subtitle = proxy.subtitle
         }
 
-        if (delay != proxy.delay) {
+        val isTesting = pageState?.testingProxies?.contains(proxy.name) == true
+        if (testing != isTesting || delay != proxy.delay) {
+            testing = isTesting
             delay = proxy.delay
-            delayText = if (proxy.delay in 1..Short.MAX_VALUE) proxy.delay.toString() else "--"
+            delayText = when {
+                isTesting -> "···"
+                proxy.delay in 1..Short.MAX_VALUE -> proxy.delay.toString()
+                else -> "--"
+            }
         }
 
         if (parentNow !== parent.now) {

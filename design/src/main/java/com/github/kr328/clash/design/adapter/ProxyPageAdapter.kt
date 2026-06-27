@@ -32,11 +32,12 @@ class ProxyPageAdapter(
         parent: ProxyState,
         links: Map<String, ProxyState>
     ) {
+        val pageState = states[position]
         val states = withContext(Dispatchers.Default) {
             proxies.map {
                 val link = if (it.isGroup) links[it.name] else null
 
-                ProxyViewState(config, it, parent, link)
+                ProxyViewState(config, it, parent, link, pageState)
             }
         }
 

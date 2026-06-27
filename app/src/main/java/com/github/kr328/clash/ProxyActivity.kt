@@ -92,20 +92,26 @@ class ProxyActivity : BaseActivity<ProxyDesign>() {
                         }
                         is ProxyDesign.Request.UrlTest -> {
                             launch {
-                                withClash {
-                                    healthCheck(names[it.index])
+                                try {
+                                    withClash {
+                                        healthCheck(names[it.index])
+                                    }
+                                } finally {
+                                    design.finishUrlTesting(it.index)
+                                    design.requests.trySend(ProxyDesign.Request.Reload(it.index))
                                 }
-
-                                design.requests.send(ProxyDesign.Request.Reload(it.index))
                             }
                         }
                         is ProxyDesign.Request.HealthCheck -> {
                             launch {
-                                withClash {
-                                    healthCheckProxy(names[it.index], it.name)
+                                try {
+                                    withClash {
+                                        healthCheckProxy(names[it.index], it.name)
+                                    }
+                                } finally {
+                                    design.finishProxyTesting(it.index, it.name)
+                                    design.requests.trySend(ProxyDesign.Request.Reload(it.index))
                                 }
-
-                                design.requests.send(ProxyDesign.Request.Reload(it.index))
                             }
                         }
                         is ProxyDesign.Request.PatchMode -> {

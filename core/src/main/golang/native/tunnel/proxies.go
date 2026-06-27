@@ -1,8 +1,10 @@
 package tunnel
 
 import (
+	"encoding/json"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/dlclark/regexp2"
 
@@ -36,6 +38,12 @@ type ProxyGroup struct {
 	Proxies []*Proxy `json:"proxies"`
 }
 
+type groupTestMeta struct {
+	TestURL        string `json:"testUrl"`
+	ExpectedStatus string `json:"expectedStatus"`
+	Fixed          string `json:"fixed"`
+}
+
 type sortableProxyList struct {
 	list []*Proxy
 	less func(a, b *Proxy) bool
@@ -51,6 +59,95 @@ func (s *sortableProxyList) Less(i, j int) bool {
 
 func (s *sortableProxyList) Swap(i, j int) {
 	s.list[i], s.list[j] = s.list[j], s.list[i]
+}
+
+func resolveGroupTestMeta(g outboundgroup.ProxyGroup) groupTestMeta {
+	var meta groupTestMeta
+	if g == nil {
+		return meta
+	}
+	if raw, err := g.MarshalJSON(); err == nil {
+		_ = json.Unmarshal(raw, &meta)
+	}
+	meta.TestURL = strings.TrimSpace(meta.TestURL)
+	meta.ExpectedStatus = strings.TrimSpace(meta.ExpectedStatus)
+	return meta
+}
+
+func firstProviderHealthCheckURL(g outboundgroup.ProxyGroup) string {
+	if g == nil {
+		return ""
+	}
+	for _, pd := range g.Providers() {
+		if u := strings.TrimSpace(pd.HealthCheckURL()); u != "" {
+			return u
+		}
+	}
+	return ""
+}
+
+func resolveTestTarget(g outboundgroup.ProxyGroup, meta groupTestMeta, firstPdURL string, p C.Proxy) string {
+	if g != nil && g.Type() != C.Selector && meta.TestURL != "" {
+		return meta.TestURL
+	}
+
+	if meta.TestURL != "" && meta.TestURL != firstPdURL {
+		return meta.TestURL
+	}
+
+	if pdName := p.ProxyInfo().ProviderName; pdName != "" {
+		if pd := tunnel.Providers()[pdName]; pd != nil {
+			if u := strings.TrimSpace(pd.HealthCheckURL()); u != "" {
+				return u
+			}
+		}
+	}
+
+	if meta.TestURL != "" {
+		return meta.TestURL
+	}
+
+	if firstPdURL != "" {
+		return firstPdURL
+	}
+
+	return resolveHistoryOrDefaultURL(p.ExtraDelayHistories())
+}
+
+func resolveQueryDelayURL(g outboundgroup.ProxyGroup, meta groupTestMeta, firstPdURL string, p C.Proxy) string {
+	target := resolveTestTarget(g, meta, firstPdURL, p)
+	histories := p.ExtraDelayHistories()
+	if len(histories) == 0 {
+		return target
+	}
+	if _, ok := histories[target]; ok {
+		return target
+	}
+	return resolveHistoryOrDefaultURL(histories)
+}
+
+func resolveHistoryOrDefaultURL(histories map[string]C.ProxyState) string {
+	var (
+		bestURL  string
+		bestTime time.Time
+	)
+	for u, state := range histories {
+		if u == "" {
+			continue
+		}
+		var lastTime time.Time
+		if n := len(state.History); n > 0 {
+			lastTime = state.History[n-1].Time
+		}
+		if bestURL == "" || lastTime.After(bestTime) || (lastTime.Equal(bestTime) && u < bestURL) {
+			bestURL = u
+			bestTime = lastTime
+		}
+	}
+	if bestURL != "" {
+		return bestURL
+	}
+	return C.DefaultTestURL
 }
 
 func QueryProxyGroupNames(excludeNotSelectable bool) []string {
@@ -98,8 +195,7 @@ func QueryProxyGroup(name string, sortMode SortMode, uiSubtitlePattern *regexp2.
 		return nil
 	}
 
-	proxies := convertProxies(g.Proxies(), uiSubtitlePattern)
-	// 	proxies := collectProviders(g.Providers(), uiSubtitlePattern)
+	proxies := convertProxies(g, g.Proxies(), uiSubtitlePattern)
 
 	switch sortMode {
 	case Title:
@@ -165,32 +261,27 @@ func PatchSelector(selector, name string) bool {
 	return true
 }
 
-func convertProxies(proxies []C.Proxy, uiSubtitlePattern *regexp2.Regexp) []*Proxy {
-	result := make([]*Proxy, 0, 128)
+func convertProxies(g outboundgroup.ProxyGroup, proxies []C.Proxy, uiSubtitlePattern *regexp2.Regexp) []*Proxy {
+	result := make([]*Proxy, 0, len(proxies))
+	meta := resolveGroupTestMeta(g)
+	firstPdURL := firstProviderHealthCheckURL(g)
 
 	for _, p := range proxies {
 		name := p.Name()
 		title := name
 		subtitle := p.Type().String()
-
-		if uiSubtitlePattern != nil {
-			if _, ok := p.Adapter().(outboundgroup.ProxyGroup); !ok {
-				runes := []rune(name)
-				match, err := uiSubtitlePattern.FindRunesMatch(runes)
-				if err == nil && match != nil {
-					title = string(runes[:match.Index]) + string(runes[match.Index+match.Length:])
-					subtitle = string(runes[match.Index : match.Index+match.Length])
-				}
-			}
-		}
-		testURL := "https://www.gstatic.com/generate_204"
-		for k := range p.ExtraDelayHistories() {
-			if len(k) > 0 {
-				testURL = k
-				break
-			}
-		}
 		_, isGroup := p.Adapter().(outboundgroup.ProxyGroup)
+
+		if uiSubtitlePattern != nil && !isGroup {
+			runes := []rune(name)
+			match, err := uiSubtitlePattern.FindRunesMatch(runes)
+			if err == nil && match != nil {
+				title = string(runes[:match.Index]) + string(runes[match.Index+match.Length:])
+				subtitle = string(runes[match.Index : match.Index+match.Length])
+			}
+		}
+
+		testURL := resolveQueryDelayURL(g, meta, firstPdURL, p)
 
 		result = append(result, &Proxy{
 			Name:     name,
@@ -208,30 +299,27 @@ func collectProviders(providers []provider.ProxyProvider, uiSubtitlePattern *reg
 	result := make([]*Proxy, 0, 128)
 
 	for _, p := range providers {
+		pdURL := strings.TrimSpace(p.HealthCheckURL())
+
 		for _, px := range p.Proxies() {
 			name := px.Name()
 			title := name
 			subtitle := px.Type().String()
-
-			if uiSubtitlePattern != nil {
-				if _, ok := px.Adapter().(outboundgroup.ProxyGroup); !ok {
-					runes := []rune(name)
-					match, err := uiSubtitlePattern.FindRunesMatch(runes)
-					if err == nil && match != nil {
-						title = string(runes[:match.Index]) + string(runes[match.Index+match.Length:])
-						subtitle = string(runes[match.Index : match.Index+match.Length])
-					}
-				}
-			}
-
-			testURL := "https://www.gstatic.com/generate_204"
-			for k := range px.ExtraDelayHistories() {
-				if len(k) > 0 {
-					testURL = k
-					break
-				}
-			}
 			_, isGroup := px.Adapter().(outboundgroup.ProxyGroup)
+
+			if uiSubtitlePattern != nil && !isGroup {
+				runes := []rune(name)
+				match, err := uiSubtitlePattern.FindRunesMatch(runes)
+				if err == nil && match != nil {
+					title = string(runes[:match.Index]) + string(runes[match.Index+match.Length:])
+					subtitle = string(runes[match.Index : match.Index+match.Length])
+				}
+			}
+
+			testURL := pdURL
+			if testURL == "" {
+				testURL = resolveHistoryOrDefaultURL(px.ExtraDelayHistories())
+			}
 
 			result = append(result, &Proxy{
 				Name:     name,
